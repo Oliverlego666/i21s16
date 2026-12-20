@@ -1,0 +1,68 @@
+name: Probe local iOS 16 build
+
+# Runs build_ios16_a21s.sh (the author's local build route) on a big macOS runner.
+# Goal of this first run: find out if disk space, tools and the script hold up.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label (Avrea 8-core macOS by default; try macos-15 to compare)"
+        default: "avrea-macos-26-8-vcpu"
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120   # caps the cost if something hangs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ios16
+
+      - name: Machine info
+        run: |
+          sw_vers
+          uname -m
+          sysctl -n hw.ncpu
+          df -h /
+          xcodebuild -version || true
+
+      - name: Install tools
+        run: |
+          brew install llvm lld zig sevenzip || true
+          command -v lld-link || sudo ln -sf "$(brew --prefix lld)/bin/lld" "$(brew --prefix)/bin/lld-link"
+          for t in xcrun ld.lld lld-link zig 7zz python3 git; do
+            printf '%s: ' "$t"; command -v "$t" || echo MISSING
+          done
+
+      - name: Download iOS 16.5 IPSW
+        run: |
+          curl -fL --retry 5 -o "$RUNNER_TEMP/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw" \
+            "https://updates.cdn-apple.com/2023SpringFCS/fullrestores/032-85130/6AB0D10A-8AF9-4F6C-8CF5-A1B315CABE88/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw"
+          ls -l "$RUNNER_TEMP"/*.ipsw
+          df -h /
+
+      - name: Run local build script
+        shell: bash
+        run: |
+          (while true; do date; df -h / | tail -1; sleep 300; done) &
+          WATCH=$!
+          set +e
+          ./build_ios16_a21s.sh "$RUNNER_TEMP/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw" 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          kill "$WATCH"
+          exit "$rc"
+
+      - name: Final disk and output check
+        if: always()
+        run: |
+          df -h /
+          ls -lh out || true
+          tail -40 build.log || true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 7
